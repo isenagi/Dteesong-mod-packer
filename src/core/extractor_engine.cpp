@@ -51,7 +51,7 @@ namespace ModPacker {
     static const uint64_t MAX_SINGLE_FILE_SIZE = 2ULL * 1024 * 1024 * 1024;
     static const uint64_t MAX_TOTAL_EXTRACT_SIZE = 8ULL * 1024 * 1024 * 1024;
     static const uint64_t MAX_BODY_SIZE = 2ULL * 1024 * 1024 * 1024;
-    static const wchar_t* INSTALL_RECORDS_DIR = L".dteesong_records";
+    static const wchar_t* INSTALL_RECORDS_DIR = L"ModInstaller_Records";
 
     static std::string NormalizeRelKey(const std::string& p) {
         std::string out = p;
