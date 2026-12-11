@@ -31,6 +31,7 @@ namespace ModPacker {
     };
 
     struct ModManifest {
+        std::string modName;
         bool antiPiracyEnabled = true;
         std::string antiPiracyLevel = "strict";
         std::string steamPattern;
@@ -39,12 +40,18 @@ namespace ModPacker {
         std::vector<ModFileInfo> files;
     };
 
+    struct InstallRecordEntry {
+        std::string status;     // "created_by_mod" | "replaced_with_backup" | "backup_skipped_by_user"
+        std::string bakRelName; // relative path of backup file inside targetDir
+        std::string bakSha256;  // SHA-256 hex digest of backup file
+    };
+
     static const uint64_t MAX_MANIFEST_BYTES = 20ULL * 1024 * 1024;
     static const size_t MAX_MANIFEST_FILES = 50000;
     static const uint64_t MAX_SINGLE_FILE_SIZE = 2ULL * 1024 * 1024 * 1024;
     static const uint64_t MAX_TOTAL_EXTRACT_SIZE = 8ULL * 1024 * 1024 * 1024;
     static const uint64_t MAX_BODY_SIZE = 2ULL * 1024 * 1024 * 1024;
-    static const wchar_t* INSTALL_RECORD_FILENAME = L".dteesong_install_record.json";
+    static const wchar_t* INSTALL_RECORDS_DIR = L".dteesong_records";
 
     static std::string NormalizeRelKey(const std::string& p) {
         std::string out = p;
@@ -55,44 +62,200 @@ namespace ModPacker {
         return out;
     }
 
-    static bool VerifyFileReadableAndSize(const std::wstring& path, LONGLONG expectedSize) {
+    static std::string BytesToHex(const uint8_t* data, size_t len) {
+        static const char hexChars[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(len * 2);
+        for (size_t i = 0; i < len; ++i) {
+            out.push_back(hexChars[(data[i] >> 4) & 0x0F]);
+            out.push_back(hexChars[data[i] & 0x0F]);
+        }
+        return out;
+    }
+
+    static std::string ComputeModId(const ModManifest& manifest) {
+        std::vector<std::string> sortedNames;
+        sortedNames.reserve(manifest.files.size());
+        for (const auto& f : manifest.files) {
+            sortedNames.push_back(NormalizeRelKey(f.name));
+        }
+        std::sort(sortedNames.begin(), sortedNames.end());
+
+        std::string seed = manifest.modName + "|" + manifest.steamAppId + "|" + NormalizeRelKey(manifest.steamPattern);
+        for (const auto& n : sortedNames) {
+            seed += "|" + n;
+        }
+        uint8_t digest[32] = { 0 };
+        if (!ComputeSha256(reinterpret_cast<const uint8_t*>(seed.data()), seed.size(), digest)) {
+            return "default_mod";
+        }
+        return BytesToHex(digest, 8); // 16 hex chars
+    }
+
+    static bool ComputeFileSha256Hex(const std::wstring& path, LONGLONG expectedSize, std::string& outHex) {
+        outHex.clear();
         DWORD attrs = GetFileAttributesW(path.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
             return false;
         }
-        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (h == INVALID_HANDLE_VALUE) {
             return false;
         }
+        BY_HANDLE_FILE_INFORMATION bhfi = { 0 };
+        if (!GetFileInformationByHandle(h, &bhfi) || (bhfi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            CloseHandle(h);
+            return false;
+        }
         LARGE_INTEGER sz;
-        BOOL ok = GetFileSizeEx(h, &sz);
+        if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > static_cast<LONGLONG>(MAX_SINGLE_FILE_SIZE)) {
+            CloseHandle(h);
+            return false;
+        }
+        if (expectedSize >= 0 && sz.QuadPart != expectedSize) {
+            CloseHandle(h);
+            return false;
+        }
+
+        std::vector<uint8_t> buf;
+        try {
+            buf.resize(static_cast<size_t>(sz.QuadPart));
+        } catch (const std::bad_alloc&) {
+            CloseHandle(h);
+            return false;
+        }
+        size_t totalRead = 0;
+        while (totalRead < buf.size()) {
+            DWORD chunk = static_cast<DWORD>((std::min)(static_cast<size_t>(16 * 1024 * 1024), buf.size() - totalRead));
+            DWORD readNow = 0;
+            if (!ReadFile(h, buf.data() + totalRead, chunk, &readNow, NULL) || readNow == 0) {
+                CloseHandle(h);
+                return false;
+            }
+            totalRead += readNow;
+        }
         CloseHandle(h);
-        return ok && (expectedSize < 0 || sz.QuadPart == expectedSize);
+
+        uint8_t digest[32] = { 0 };
+        if (!ComputeSha256(buf.data(), buf.size(), digest)) {
+            return false;
+        }
+        outHex = BytesToHex(digest, 32);
+        return true;
+    }
+
+    static bool GetRealNormalizedPathFromHandle(HANDLE h, std::wstring& outPath) {
+        outPath.clear();
+        wchar_t buf[MAX_PATH * 4] = { 0 };
+        DWORD len = GetFinalPathNameByHandleW(h, buf, MAX_PATH * 4, FILE_NAME_NORMALIZED);
+        if (len == 0 || len >= MAX_PATH * 4) return false;
+        std::wstring res = buf;
+        // Strip \\?\ prefix if present for consistent comparison
+        if (res.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+            res = L"\\\\" + res.substr(8);
+        } else if (res.rfind(L"\\\\?\\", 0) == 0) {
+            res = res.substr(4);
+        }
+        while (res.length() > 3 && res.back() == L'\\') {
+            res.pop_back();
+        }
+        outPath = res;
+        return !outPath.empty();
+    }
+
+    static bool VerifyHandleInsideBase(HANDLE hTarget, const std::wstring& realBase) {
+        BY_HANDLE_FILE_INFORMATION bhfi = { 0 };
+        if (!GetFileInformationByHandle(hTarget, &bhfi)) return false;
+        if (bhfi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return false;
+
+        std::wstring realTarget;
+        if (!GetRealNormalizedPathFromHandle(hTarget, realTarget)) return false;
+
+        size_t baseLen = realBase.length();
+        if (realTarget.length() < baseLen) return false;
+        if (_wcsnicmp(realTarget.c_str(), realBase.c_str(), baseLen) != 0) return false;
+        if (realBase.back() != L'\\' && realTarget.length() > baseLen && realTarget[baseLen] != L'\\') {
+            return false;
+        }
+        return true;
+    }
+
+    static bool OpenBaseDirRealPath(const std::wstring& targetDir, std::wstring& outRealBase) {
+        outRealBase.clear();
+        HANDLE hBase = CreateFileW(targetDir.c_str(), FILE_READ_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   NULL, OPEN_EXISTING,
+                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (hBase == INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION bhfi = { 0 };
+        bool ok = GetFileInformationByHandle(hBase, &bhfi) &&
+                  (bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                  !(bhfi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                  GetRealNormalizedPathFromHandle(hBase, outRealBase);
+        CloseHandle(hBase);
+        return ok;
+    }
+
+    static std::wstring Utf8ToWide(const std::string& utf8) {
+        if (utf8.empty()) return L"";
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, NULL, 0);
+        if (wlen <= 0) return L"";
+        std::wstring wide(wlen, 0);
+        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, &wide[0], wlen);
+        while (!wide.empty() && wide.back() == L'\0') {
+            wide.pop_back();
+        }
+        return wide;
+    }
+
+    static std::wstring GetModRecordPath(const std::wstring& targetDir, const std::string& modId) {
+        std::wstring dir = targetDir;
+        if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
+        dir += INSTALL_RECORDS_DIR;
+        return dir + L"\\" + Utf8ToWide(modId) + L".json";
     }
 
     static bool WriteInstallRecord(const std::wstring& targetDir,
-                                   const std::vector<std::pair<std::string, std::string>>& entries) {
+                                   const std::string& modId,
+                                   const std::vector<std::pair<std::string, InstallRecordEntry>>& entries) {
+        std::wstring recordsDir = targetDir;
+        if (!recordsDir.empty() && recordsDir.back() != L'\\' && recordsDir.back() != L'/') recordsDir += L'\\';
+        recordsDir += INSTALL_RECORDS_DIR;
+        if (!CreateDirectoryW(recordsDir.c_str(), NULL)) {
+            if (GetLastError() != ERROR_ALREADY_EXISTS) return false;
+        }
+        SetFileAttributesW(recordsDir.c_str(), FILE_ATTRIBUTE_HIDDEN);
+
         yyjson_mut_doc* doc = yyjson_mut_doc_new(NULL);
         if (!doc) return false;
         yyjson_mut_val* root = yyjson_mut_obj(doc);
         yyjson_mut_doc_set_root(doc, root);
+        yyjson_mut_obj_add_strcpy(doc, root, "mod_id", modId.c_str());
+
         yyjson_mut_val* filesObj = yyjson_mut_obj(doc);
         yyjson_mut_obj_add_val(doc, root, "files", filesObj);
 
         for (const auto& kv : entries) {
-            yyjson_mut_obj_add_strcpy(doc, filesObj, kv.first.c_str(), kv.second.c_str());
+            yyjson_mut_val* itemObj = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_strcpy(doc, itemObj, "status", kv.second.status.c_str());
+            if (!kv.second.bakRelName.empty()) {
+                yyjson_mut_obj_add_strcpy(doc, itemObj, "bak_rel", kv.second.bakRelName.c_str());
+            }
+            if (!kv.second.bakSha256.empty()) {
+                yyjson_mut_obj_add_strcpy(doc, itemObj, "bak_sha256", kv.second.bakSha256.c_str());
+            }
+            yyjson_mut_obj_add_val(doc, filesObj, kv.first.c_str(), itemObj);
         }
 
         size_t jsonLen = 0;
         char* jsonStr = yyjson_mut_write(doc, 0, &jsonLen);
         bool ok = false;
         if (jsonStr && jsonLen > 0) {
-            std::wstring recPath = targetDir;
-            if (!recPath.empty() && recPath.back() != L'\\' && recPath.back() != L'/') recPath += L'\\';
-            recPath += INSTALL_RECORD_FILENAME;
-            // Write atomically via .tmp + MoveFileExW
+            std::wstring recPath = GetModRecordPath(targetDir, modId);
             std::wstring tmpPath = recPath + L".tmp";
-            HANDLE hFile = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, NULL);
+            HANDLE hFile = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                                       FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
             if (hFile != INVALID_HANDLE_VALUE) {
                 DWORD written = 0;
                 if (WriteFile(hFile, jsonStr, static_cast<DWORD>(jsonLen), &written, NULL) && written == jsonLen) {
@@ -111,17 +274,17 @@ namespace ModPacker {
     }
 
     static bool ReadInstallRecord(const std::wstring& targetDir,
-                                  std::unordered_map<std::string, std::string>& outMap) {
+                                  const std::string& modId,
+                                  std::unordered_map<std::string, InstallRecordEntry>& outMap) {
         outMap.clear();
-        std::wstring recPath = targetDir;
-        if (!recPath.empty() && recPath.back() != L'\\' && recPath.back() != L'/') recPath += L'\\';
-        recPath += INSTALL_RECORD_FILENAME;
+        std::wstring recPath = GetModRecordPath(targetDir, modId);
 
         DWORD attrs = GetFileAttributesW(recPath.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
             return false;
         }
-        HANDLE hFile = CreateFileW(recPath.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        HANDLE hFile = CreateFileW(recPath.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (hFile == INVALID_HANDLE_VALUE) return false;
         LARGE_INTEGER sz;
         if (!GetFileSizeEx(hFile, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 10LL * 1024 * 1024) {
@@ -143,25 +306,25 @@ namespace ModPacker {
             yyjson_val* k;
             while ((k = yyjson_obj_iter_next(&iter)) != NULL) {
                 yyjson_val* v = yyjson_obj_iter_get_val(k);
-                if (yyjson_is_str(k) && yyjson_is_str(v)) {
-                    outMap[yyjson_get_str(k)] = yyjson_get_str(v);
+                if (!yyjson_is_str(k) || !v) continue;
+                InstallRecordEntry entry;
+                if (yyjson_is_obj(v)) {
+                    yyjson_val* st = yyjson_obj_get(v, "status");
+                    yyjson_val* br = yyjson_obj_get(v, "bak_rel");
+                    yyjson_val* bs = yyjson_obj_get(v, "bak_sha256");
+                    if (st && yyjson_is_str(st)) entry.status = yyjson_get_str(st);
+                    if (br && yyjson_is_str(br)) entry.bakRelName = yyjson_get_str(br);
+                    if (bs && yyjson_is_str(bs)) entry.bakSha256 = yyjson_get_str(bs);
+                } else if (yyjson_is_str(v)) {
+                    entry.status = yyjson_get_str(v);
+                }
+                if (!entry.status.empty()) {
+                    outMap[yyjson_get_str(k)] = entry;
                 }
             }
         }
         yyjson_doc_free(doc);
         return !outMap.empty();
-    }
-
-    static std::wstring Utf8ToWide(const std::string& utf8) {
-        if (utf8.empty()) return L"";
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, NULL, 0);
-        if (wlen <= 0) return L"";
-        std::wstring wide(wlen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, &wide[0], wlen);
-        while (!wide.empty() && wide.back() == L'\0') {
-            wide.pop_back();
-        }
-        return wide;
     }
 
     static std::wstring GetParentDir(const std::wstring& path) {
@@ -178,11 +341,35 @@ namespace ModPacker {
         return (res == ERROR_SUCCESS || res == ERROR_ALREADY_EXISTS || res == ERROR_FILE_EXISTS);
     }
 
-    static bool WriteFileAtomic(const std::wstring& targetPath, const uint8_t* data, size_t size) {
+    static bool WriteFileAtomic(const std::wstring& realBase,
+                                const std::wstring& targetPath,
+                                const uint8_t* data,
+                                size_t size) {
+        std::wstring parentDir = GetParentDir(targetPath);
+        HANDLE hParent = CreateFileW(parentDir.c_str(), FILE_READ_ATTRIBUTES,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     NULL, OPEN_EXISTING,
+                                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (hParent == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        bool parentSafe = VerifyHandleInsideBase(hParent, realBase);
+        CloseHandle(hParent);
+        if (!parentSafe) {
+            return false;
+        }
+
         std::wstring tmpPath = targetPath + L".tmp";
         HANDLE hFile = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, NULL,
-                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (hFile == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+
+        // Handle-based TOCTOU verification on the opened .tmp handle
+        if (!VerifyHandleInsideBase(hFile, realBase)) {
+            CloseHandle(hFile);
+            DeleteFileW(tmpPath.c_str());
             return false;
         }
 
@@ -197,6 +384,20 @@ namespace ModPacker {
 
         FlushFileBuffers(hFile);
         CloseHandle(hFile);
+
+        // If target already exists, verify via handle that it is not a reparse point / symlink inside or outside base
+        HANDLE hTargetCheck = CreateFileW(targetPath.c_str(), FILE_READ_ATTRIBUTES,
+                                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                          NULL, OPEN_EXISTING,
+                                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (hTargetCheck != INVALID_HANDLE_VALUE) {
+            bool targetSafe = VerifyHandleInsideBase(hTargetCheck, realBase);
+            CloseHandle(hTargetCheck);
+            if (!targetSafe) {
+                DeleteFileW(tmpPath.c_str());
+                return false;
+            }
+        }
 
         if (!MoveFileExW(tmpPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             DeleteFileW(tmpPath.c_str());
@@ -294,6 +495,11 @@ namespace ModPacker {
             yyjson_doc_free(doc);
             outError = L"Invalid manifest JSON root object";
             return false;
+        }
+
+        yyjson_val* nameVal = yyjson_obj_get(root, "mod_name");
+        if (nameVal && yyjson_is_str(nameVal)) {
+            outManifest.modName = yyjson_get_str(nameVal);
         }
 
         yyjson_val* apVal = yyjson_obj_get(root, "anti_piracy_enabled");
@@ -573,11 +779,22 @@ namespace ModPacker {
             return result;
         }
 
-        // 6. Extract each file, verify non-destructive backup before overwrite, and atomic write
+        // 6. Extract each file, verify non-destructive backup + SHA-256 ownership, and atomic write
+        std::wstring realBase;
+        if (!OpenBaseDirRealPath(targetDir, realBase)) {
+            SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
+            result.errorMessage = L"Invalid target directory or target directory is a reparse point/symlink";
+            return result;
+        }
+
+        const std::string modId = ComputeModId(manifest);
+        std::unordered_map<std::string, InstallRecordEntry> existingRecord;
+        ReadInstallRecord(targetDir, modId, existingRecord);
+
         const size_t totalFiles = manifest.files.size();
         const uint64_t payloadSize = static_cast<uint64_t>(bodyPayload.size());
         const bool shouldBackup = (doBackupOverride >= 0) ? (doBackupOverride != 0) : manifest.doBackup;
-        std::vector<std::pair<std::string, std::string>> installRecordEntries;
+        std::vector<std::pair<std::string, InstallRecordEntry>> installRecordEntries;
         installRecordEntries.reserve(totalFiles);
 
         for (size_t i = 0; i < totalFiles; ++i) {
@@ -645,10 +862,12 @@ namespace ModPacker {
             }
             resolvedPath = reVerifiedPath;
 
-            // SEC-06 + P0 Fix: Verify backup creation & integrity BEFORE overwriting original file
+            // SEC-06 + P0 Fix: Verify backup creation, ownership, & SHA-256 integrity BEFORE overwriting original file
             DWORD fileAttrs = GetFileAttributesW(resolvedPath.c_str());
             bool targetExists = (fileAttrs != INVALID_FILE_ATTRIBUTES && !(fileAttrs & FILE_ATTRIBUTE_DIRECTORY));
-            std::string recordStatus = "created_by_mod";
+            InstallRecordEntry recEntry;
+            recEntry.status = "created_by_mod";
+            std::string normKey = NormalizeRelKey(fi.name);
 
             if (targetExists) {
                 if (fileAttrs & FILE_ATTRIBUTE_REPARSE_POINT) {
@@ -658,53 +877,86 @@ namespace ModPacker {
                 }
 
                 if (shouldBackup) {
-                    std::wstring bakPath = resolvedPath + L".bak";
-                    DWORD bakAttrs = GetFileAttributesW(bakPath.c_str());
-                    if (bakAttrs == INVALID_FILE_ATTRIBUTES) {
-                        // Get original file size for post-copy verification
-                        LARGE_INTEGER origSize = { 0 };
-                        HANDLE hOrig = CreateFileW(resolvedPath.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-                        if (hOrig == INVALID_HANDLE_VALUE || !GetFileSizeEx(hOrig, &origSize)) {
-                            if (hOrig != INVALID_HANDLE_VALUE) CloseHandle(hOrig);
-                            SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
-                            result.errorMessage = L"Cannot read original file for backup: '" + resolvedPath + L"'";
-                            return result;
-                        }
-                        CloseHandle(hOrig);
+                    std::string defaultBakRel = normKey + ".bak";
+                    std::wstring defaultBakPath = resolvedPath + L".bak";
+                    DWORD defaultBakAttrs = GetFileAttributesW(defaultBakPath.c_str());
 
-                        if (!CopyFileW(resolvedPath.c_str(), bakPath.c_str(), TRUE)) {
-                            SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
-                            result.errorMessage = L"Backup failed before overwriting original file: '" + bakPath + L"'";
-                            return result;
+                    std::string chosenBakRel = defaultBakRel;
+                    std::wstring chosenBakPath = defaultBakPath;
+
+                    if (defaultBakAttrs != INVALID_FILE_ATTRIBUTES) {
+                        // A .bak already exists: check if it belongs to OUR mod's existing record
+                        bool belongsToThisMod = false;
+                        auto prevIt = existingRecord.find(normKey);
+                        if (prevIt != existingRecord.end() &&
+                            prevIt->second.bakRelName == defaultBakRel &&
+                            !prevIt->second.bakSha256.empty()) {
+                            std::string existingHash;
+                            if (ComputeFileSha256Hex(defaultBakPath, -1, existingHash) &&
+                                existingHash == prevIt->second.bakSha256) {
+                                belongsToThisMod = true;
+                                recEntry.bakSha256 = existingHash;
+                            }
                         }
-                        if (!VerifyFileReadableAndSize(bakPath, origSize.QuadPart)) {
-                            DeleteFileW(bakPath.c_str());
-                            SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
-                            result.errorMessage = L"Backup verification failed (size or readability mismatch): '" + bakPath + L"'";
-                            return result;
-                        }
-                    } else {
-                        // CRITICAL SEC-06 INVARIANT: If .bak ALREADY exists, verify it's a valid regular file and DO NOT OVERWRITE IT!
-                        if ((bakAttrs & FILE_ATTRIBUTE_DIRECTORY) || (bakAttrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
-                            SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
-                            result.errorMessage = L"Existing .bak path is invalid (directory or reparse point): '" + bakPath + L"'";
-                            return result;
+                        if (!belongsToThisMod) {
+                            // External/pre-existing .bak belongs to another mod or user: preserve it untouched (SEC-06)
+                            // and create a mod-scoped backup so uninstall restores cleanly without touching external .bak
+                            chosenBakRel = normKey + ".bak." + modId;
+                            chosenBakPath = resolvedPath + L".bak." + Utf8ToWide(modId);
                         }
                     }
-                    recordStatus = "replaced_with_backup";
+
+                    DWORD chosenAttrs = GetFileAttributesW(chosenBakPath.c_str());
+                    if (chosenAttrs == INVALID_FILE_ATTRIBUTES) {
+                        std::string origSha256;
+                        if (!ComputeFileSha256Hex(resolvedPath, -1, origSha256)) {
+                            SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
+                            result.errorMessage = L"Cannot read/hash original file for backup: '" + resolvedPath + L"'";
+                            return result;
+                        }
+                        if (!CopyFileW(resolvedPath.c_str(), chosenBakPath.c_str(), TRUE)) {
+                            SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
+                            result.errorMessage = L"Backup failed before overwriting original file: '" + chosenBakPath + L"'";
+                            return result;
+                        }
+                        std::string bakSha256;
+                        if (!ComputeFileSha256Hex(chosenBakPath, -1, bakSha256) || bakSha256 != origSha256) {
+                            DeleteFileW(chosenBakPath.c_str());
+                            SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
+                            result.errorMessage = L"Backup SHA-256 verification failed: '" + chosenBakPath + L"'";
+                            return result;
+                        }
+                        recEntry.bakSha256 = bakSha256;
+                    } else {
+                        if ((chosenAttrs & FILE_ATTRIBUTE_DIRECTORY) || (chosenAttrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                            SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
+                            result.errorMessage = L"Existing backup path is invalid (directory or reparse point): '" + chosenBakPath + L"'";
+                            return result;
+                        }
+                        if (recEntry.bakSha256.empty()) {
+                            if (!ComputeFileSha256Hex(chosenBakPath, -1, recEntry.bakSha256)) {
+                                SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
+                                result.errorMessage = L"Cannot read/hash existing backup file: '" + chosenBakPath + L"'";
+                                return result;
+                            }
+                        }
+                    }
+
+                    recEntry.status = "replaced_with_backup";
+                    recEntry.bakRelName = chosenBakRel;
                 } else {
-                    recordStatus = "backup_skipped_by_user";
+                    recEntry.status = "backup_skipped_by_user";
                 }
             }
 
-            // Atomic file write via .tmp and MoveFileExW
-            if (!WriteFileAtomic(resolvedPath, decompressed.data(), decompressed.size())) {
+            // Atomic file write via .tmp + handle-based TOCTOU verification + MoveFileExW
+            if (!WriteFileAtomic(realBase, resolvedPath, decompressed.data(), decompressed.size())) {
                 SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
                 result.errorMessage = L"Failed to atomically write target file '" + resolvedPath + L"'";
                 return result;
             }
 
-            installRecordEntries.push_back({ NormalizeRelKey(fi.name), recordStatus });
+            installRecordEntries.push_back({ normKey, recEntry });
             result.filesInstalled++;
 
             int progressPercent = 30 + static_cast<int>(((i + 1) * 70) / totalFiles);
@@ -712,11 +964,14 @@ namespace ModPacker {
             if (cb) cb(progressPercent, progressMsg.c_str(), userData);
         }
 
-        // Persist installation record so uninstall knows whether each file was created or replaced
-        WriteInstallRecord(targetDir, installRecordEntries);
-
         // Fast RAM zeroization
         SecureZeroMemory(bodyPayload.data(), bodyPayload.size());
+
+        // Mandatory installation record persistence (Item A): abort if record cannot be written
+        if (!WriteInstallRecord(targetDir, modId, installRecordEntries)) {
+            result.errorMessage = L"Failed to persist per-mod installation record; installation cannot be verified for safe uninstall";
+            return result;
+        }
 
         if (cb) cb(100, L"Mod installation completed successfully", userData);
         result.success = true;
@@ -749,12 +1004,13 @@ namespace ModPacker {
             return result;
         }
 
+        const std::string modId = ComputeModId(manifest);
         size_t totalFiles = manifest.files.size();
         std::vector<std::wstring> resolvedFilePaths;
         resolvedFilePaths.reserve(totalFiles);
 
-        std::unordered_map<std::string, std::string> installRecord;
-        bool hasInstallRecord = ReadInstallRecord(targetDir, installRecord);
+        std::unordered_map<std::string, InstallRecordEntry> installRecord;
+        bool hasInstallRecord = ReadInstallRecord(targetDir, modId, installRecord);
         int failedOps = 0;
 
         for (size_t i = 0; i < totalFiles; ++i) {
@@ -766,32 +1022,32 @@ namespace ModPacker {
             }
             resolvedFilePaths.push_back(resolvedPath);
 
-            std::wstring bakPath = resolvedPath + L".bak";
-            DWORD bakAttrs = GetFileAttributesW(bakPath.c_str());
-
-            if (bakAttrs != INVALID_FILE_ATTRIBUTES) {
-                // Case 1: .bak backup exists -> verify it's a regular file, then atomically replace WITHOUT deleting target first!
-                if ((bakAttrs & FILE_ATTRIBUTE_DIRECTORY) || (bakAttrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
-                    failedOps++;
-                } else if (!VerifyFileReadableAndSize(bakPath, -1)) {
-                    failedOps++;
-                } else if (MoveFileExW(bakPath.c_str(), resolvedPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                    result.filesRestored++;
-                } else {
-                    failedOps++;
+            std::string normKey = NormalizeRelKey(fi.name);
+            if (hasInstallRecord) {
+                auto it = installRecord.find(normKey);
+                if (it == installRecord.end()) {
+                    continue;
                 }
-            } else {
-                // Case 2: No .bak backup -> consult installation record before deleting
-                bool safeToDelete = true;
-                if (hasInstallRecord) {
-                    auto it = installRecord.find(NormalizeRelKey(fi.name));
-                    if (it != installRecord.end() && it->second != "created_by_mod") {
-                        // File replaced an existing file without backup (backup_skipped_by_user) or missing backup:
-                        // Do NOT delete user's game file!
-                        safeToDelete = false;
+                const InstallRecordEntry& rec = it->second;
+                if (rec.status == "replaced_with_backup") {
+                    std::wstring bakPath;
+                    if (rec.bakRelName.empty() || !SafeResolvePath(targetDir, rec.bakRelName, bakPath)) {
+                        failedOps++;
+                        continue;
                     }
-                }
-                if (safeToDelete) {
+                    std::string actualHash;
+                    if (!ComputeFileSha256Hex(bakPath, -1, actualHash) ||
+                        (!rec.bakSha256.empty() && actualHash != rec.bakSha256)) {
+                        // Backup missing, corrupted, or belongs to a different transaction
+                        failedOps++;
+                        continue;
+                    }
+                    if (MoveFileExW(bakPath.c_str(), resolvedPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                        result.filesRestored++;
+                    } else {
+                        failedOps++;
+                    }
+                } else if (rec.status == "created_by_mod") {
                     DWORD fileAttrs = GetFileAttributesW(resolvedPath.c_str());
                     if (fileAttrs != INVALID_FILE_ATTRIBUTES &&
                         !(fileAttrs & FILE_ATTRIBUTE_DIRECTORY) &&
@@ -799,6 +1055,24 @@ namespace ModPacker {
                         if (!DeleteFileW(resolvedPath.c_str())) {
                             failedOps++;
                         }
+                    }
+                } else {
+                    // backup_skipped_by_user: never delete original overwritten user file
+                }
+            } else {
+                // Legacy fallback when no per-mod install record exists:
+                // Only restore verified regular .bak; never blindly delete files without record proof
+                std::wstring bakPath = resolvedPath + L".bak";
+                DWORD bakAttrs = GetFileAttributesW(bakPath.c_str());
+                if (bakAttrs != INVALID_FILE_ATTRIBUTES) {
+                    std::string dummyHash;
+                    if ((bakAttrs & FILE_ATTRIBUTE_DIRECTORY) || (bakAttrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
+                        !ComputeFileSha256Hex(bakPath, -1, dummyHash)) {
+                        failedOps++;
+                    } else if (MoveFileExW(bakPath.c_str(), resolvedPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                        result.filesRestored++;
+                    } else {
+                        failedOps++;
                     }
                 }
             }
@@ -819,10 +1093,11 @@ namespace ModPacker {
         }
 
         if (hasInstallRecord) {
-            std::wstring recPath = targetDir;
-            if (!recPath.empty() && recPath.back() != L'\\' && recPath.back() != L'/') recPath += L'\\';
-            recPath += INSTALL_RECORD_FILENAME;
-            DeleteFileW(recPath.c_str());
+            DeleteFileW(GetModRecordPath(targetDir, modId).c_str());
+            std::wstring recordsDir = targetDir;
+            if (!recordsDir.empty() && recordsDir.back() != L'\\' && recordsDir.back() != L'/') recordsDir += L'\\';
+            recordsDir += INSTALL_RECORDS_DIR;
+            RemoveDirectoryW(recordsDir.c_str()); // Removes only if empty (all mods uninstalled)
         }
 
         if (cb) cb(100, L"Mod uninstallation completed successfully", userData);
