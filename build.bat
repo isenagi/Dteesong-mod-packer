@@ -20,9 +20,9 @@ if %errorlevel% neq 0 (
         echo [ERROR] MSVC 2022 vcvars64.bat not found and cl.exe is not in PATH.
         exit /b 1
     )
-    if %errorlevel% neq 0 (
+    if !errorlevel! neq 0 (
         echo [ERROR] Failed to set up MSVC 2022 x64 build environment.
-        exit /b %errorlevel%
+        exit /b !errorlevel!
     )
 )
 

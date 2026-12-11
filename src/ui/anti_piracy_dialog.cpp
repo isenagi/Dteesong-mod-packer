@@ -46,10 +46,17 @@ namespace ModPacker {
     }
 
     static bool Base64DecodeToFile(const std::string& b64, const std::wstring& outPath) {
-        if (b64.empty()) return false;
+        // Enforce strict size bounds: max 5 MB Base64 (~3.75 MB decoded image)
+        const size_t MAX_B64_LEN = 5ULL * 1024 * 1024;
+        const DWORD MAX_DECODED_BYTES = 4UL * 1024 * 1024;
+        if (b64.empty() || b64.length() > MAX_B64_LEN) return false;
+
         DWORD binarySize = 0;
         if (!CryptStringToBinaryA(b64.c_str(), static_cast<DWORD>(b64.length()),
                                   CRYPT_STRING_BASE64, NULL, &binarySize, NULL, NULL)) {
+            return false;
+        }
+        if (binarySize == 0 || binarySize > MAX_DECODED_BYTES) {
             return false;
         }
         std::vector<BYTE> buf(binarySize);
@@ -57,11 +64,16 @@ namespace ModPacker {
                                   CRYPT_STRING_BASE64, buf.data(), &binarySize, NULL, NULL)) {
             return false;
         }
-        HANDLE hFile = CreateFileW(outPath.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        // Use CREATE_NEW to prevent overwriting pre-existing/symlinked files in Temp
+        HANDLE hFile = CreateFileW(outPath.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         if (hFile == INVALID_HANDLE_VALUE) return false;
         DWORD written = 0;
-        WriteFile(hFile, buf.data(), binarySize, &written, NULL);
+        BOOL ok = WriteFile(hFile, buf.data(), binarySize, &written, NULL);
         CloseHandle(hFile);
+        if (!ok || written != binarySize) {
+            DeleteFileW(outPath.c_str());
+            return false;
+        }
         return true;
     }
 
@@ -543,6 +555,11 @@ namespace ModPacker {
 
         case WM_DESTROY:
             if (state) {
+                state->pBannerImage.reset(); // Release GDI+ file handle before deleting temp banner
+                if (!state->cachedBannerPath.empty()) {
+                    DeleteFileW(state->cachedBannerPath.c_str());
+                    state->cachedBannerPath.clear();
+                }
                 state->isDone = true;
                 if (state->hParent) {
                     EnableWindow(state->hParent, TRUE);
@@ -573,35 +590,52 @@ namespace ModPacker {
         state.config = config;
 
         wchar_t tempDir[MAX_PATH] = { 0 };
-        GetTempPathW(MAX_PATH, tempDir);
+        DWORD tempLen = GetTempPathW(MAX_PATH, tempDir);
 
-        std::wstring wAppId = Utf8ToWide(config.appId);
-        if (wAppId.empty() && !config.storeUrl.empty()) {
+        // Strict digits-only allowlist for AppID used in temp filename
+        auto IsValidDigitsOnly = [](const std::string& s) {
+            if (s.empty() || s.length() > 16) return false;
+            for (char c : s) {
+                if (c < '0' || c > '9') return false;
+            }
+            return true;
+        };
+
+        std::string safeAppId = IsValidDigitsOnly(config.appId) ? config.appId : "";
+        if (safeAppId.empty() && !config.storeUrl.empty()) {
             size_t pos = config.storeUrl.find("/app/");
             if (pos != std::string::npos) {
                 size_t start = pos + 5;
                 size_t end = config.storeUrl.find_first_not_of("0123456789", start);
                 if (end == std::string::npos) end = config.storeUrl.length();
                 if (end > start) {
-                    state.config.appId = config.storeUrl.substr(start, end - start);
-                    wAppId = Utf8ToWide(state.config.appId);
+                    std::string extracted = config.storeUrl.substr(start, end - start);
+                    if (IsValidDigitsOnly(extracted)) {
+                        safeAppId = extracted;
+                        state.config.appId = safeAppId;
+                    }
                 }
             }
         }
+        std::wstring wAppId = Utf8ToWide(safeAppId);
 
-        state.cachedBannerPath = std::wstring(tempDir) + L"steam_header_" + (wAppId.empty() ? L"custom" : wAppId) + L".jpg";
-
-        // Decode embedded base64 banner offline (packer.py embeds banner, price, and description at pack time;
-        // avoids importing urlmon.dll / URLDownloadToFileW to prevent antivirus downloader false positives)
-        if (!config.headerImageB64.empty()) {
-            Base64DecodeToFile(config.headerImageB64, state.cachedBannerPath);
+        // Decode embedded base64 banner offline into a unique CREATE_NEW temp file
+        if (tempLen > 0 && tempLen < MAX_PATH && !config.headerImageB64.empty()) {
+            std::wstring uniqueSuffix = std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64());
+            state.cachedBannerPath = std::wstring(tempDir) + L"steam_header_" + (wAppId.empty() ? L"custom" : wAppId) + L"_" + uniqueSuffix + L".jpg";
+            if (!Base64DecodeToFile(config.headerImageB64, state.cachedBannerPath)) {
+                state.cachedBannerPath.clear();
+            }
         }
 
         // Load banner image into GDI+
-        if (GetFileAttributesW(state.cachedBannerPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            state.pBannerImage = std::make_unique<Gdiplus::Image>(state.cachedBannerPath.c_str());
-            if (state.pBannerImage && state.pBannerImage->GetLastStatus() == Gdiplus::Ok && config.flipImage) {
-                state.pBannerImage->RotateFlip(Gdiplus::RotateNoneFlipX);
+        if (!state.cachedBannerPath.empty()) {
+            DWORD bannerAttrs = GetFileAttributesW(state.cachedBannerPath.c_str());
+            if (bannerAttrs != INVALID_FILE_ATTRIBUTES && !(bannerAttrs & FILE_ATTRIBUTE_DIRECTORY) && !(bannerAttrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                state.pBannerImage = std::make_unique<Gdiplus::Image>(state.cachedBannerPath.c_str());
+                if (state.pBannerImage && state.pBannerImage->GetLastStatus() == Gdiplus::Ok && config.flipImage) {
+                    state.pBannerImage->RotateFlip(Gdiplus::RotateNoneFlipX);
+                }
             }
         }
 

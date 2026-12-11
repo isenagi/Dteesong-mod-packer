@@ -114,6 +114,37 @@ namespace ModPacker {
             }
         }
 
+        // 9. Reparse-Point / Junction / Symlink Defense (SEC-P1):
+        // Check every existing path component from baseDir down to canonicalTarget.
+        // If any component inside baseDir (or baseDir itself) is a Junction or Symbolic Link, reject.
+        DWORD baseAttrs = GetFileAttributesW(canonicalBase);
+        if (baseAttrs != INVALID_FILE_ATTRIBUTES && (baseAttrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            return false;
+        }
+
+        std::wstring walkPath = canonicalBase;
+        size_t pos = baseLen;
+        std::wstring targetStr(canonicalTarget);
+        if (pos < targetStr.size() && targetStr[pos] == L'\\') {
+            ++pos;
+        }
+        while (pos < targetStr.size()) {
+            size_t nextSlash = targetStr.find(L'\\', pos);
+            std::wstring part = (nextSlash == std::wstring::npos)
+                ? targetStr.substr(pos)
+                : targetStr.substr(pos, nextSlash - pos);
+            if (!part.empty()) {
+                if (walkPath.back() != L'\\') walkPath += L'\\';
+                walkPath += part;
+                DWORD attrs = GetFileAttributesW(walkPath.c_str());
+                if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                    return false;
+                }
+            }
+            if (nextSlash == std::wstring::npos) break;
+            pos = nextSlash + 1;
+        }
+
         outResolvedPath = canonicalTarget;
         return true;
     }

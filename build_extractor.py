@@ -17,7 +17,7 @@ def main():
 
     # 2. Check if PyInstaller is available
     try:
-        subprocess.run(["pyinstaller", "--version"], capture_output=True, check=True, shell=True)
+        subprocess.run([sys.executable, "-m", "PyInstaller", "--version"], capture_output=True, check=True, shell=False)
         print("PyInstaller found in system environment.")
     except Exception:
         print("Error: PyInstaller not found or not in PATH.")
@@ -34,7 +34,9 @@ def main():
     icon_path = os.path.join("resources", "icon.ico")
     version_file = "version_extractor.txt"
     cmd = [
-        "pyinstaller",
+        sys.executable,
+        "-m",
+        "PyInstaller",
         "--noconsole",
         "--onefile",
         f"--distpath={bin_dir}",
@@ -55,7 +57,7 @@ def main():
     
     print(f"Running command: {' '.join(cmd)}")
     try:
-        subprocess.run(cmd, check=True, shell=True)
+        subprocess.run(cmd, check=True, shell=False)
         print("\nPyInstaller completed successfully!")
     except subprocess.CalledProcessError as e:
         print(f"\nError: PyInstaller failed with exit code {e.returncode}")

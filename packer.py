@@ -113,14 +113,16 @@ class CompileWorker(QThread):
         try:
             self.status_update.emit("กำลังตรวจสอบโปรแกรม PyInstaller...")
             # ตรวจสอบเวอร์ชันของ PyInstaller
-            subprocess.run(["pyinstaller", "--version"], capture_output=True, check=True, shell=True)
+            subprocess.run([sys.executable, "-m", "PyInstaller", "--version"], capture_output=True, check=True, shell=False)
 
             self.status_update.emit("กำลังคอมไพล์ตัวติดตั้งหลักด้วย PyInstaller...")
             
             icon_path = os.path.join(os.path.dirname(self.script_path), "resources", "icon.ico")
             version_file = os.path.join(os.path.dirname(self.script_path), "version_extractor.txt")
             cmd = [
-                "pyinstaller",
+                sys.executable,
+                "-m",
+                "PyInstaller",
                 "--noconsole",
                 "--onefile",
                 f"--distpath={self.output_dir}",
@@ -137,7 +139,7 @@ class CompileWorker(QThread):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-                shell=True
+                shell=False
             )
             
             while True:
