@@ -1,0 +1,32 @@
+# Build artifacts & compiled binaries
+*.obj
+*.res
+*.exe
+*.spec
+build/
+dist/
+bin/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Personal / machine-specific data & backups
+presets.json
+backups/
+backup_baseline_*/
+.agents/
+
+# Legacy scratch / backup scripts
+*_backup.py
+packer_reconstructed.py
+packer_recovered.py
+packer_stitched.py
+extractor.py
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

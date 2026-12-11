@@ -1,0 +1,133 @@
+{
+  "app_id": "480",
+  "pattern": "MockGame.exe",
+  "asset_context": "AssetBinding_480_e8f368b80b5dbc85916ceb2c",
+  "mock_game_dir": "tests\\fixtures\\cross_lang\\mock_game",
+  "cases": [
+    {
+      "id": "empty_0B",
+      "type": "empty",
+      "size": 0,
+      "label": "0B",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "plain_file": "tests\\fixtures\\cross_lang\\empty_0B_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\empty_0B_cipher.bin",
+      "context": "",
+      "app_id": "",
+      "pattern": ""
+    },
+    {
+      "id": "asset_0B",
+      "type": "asset_bound",
+      "size": 0,
+      "label": "0B",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "plain_file": "tests\\fixtures\\cross_lang\\asset_0B_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\asset_0B_cipher.bin",
+      "context": "AssetBinding_480_e8f368b80b5dbc85916ceb2c",
+      "app_id": "480",
+      "pattern": "MockGame.exe",
+      "game_dir": "tests\\fixtures\\cross_lang\\mock_game"
+    },
+    {
+      "id": "empty_1B",
+      "type": "empty",
+      "size": 1,
+      "label": "1B",
+      "sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "plain_file": "tests\\fixtures\\cross_lang\\empty_1B_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\empty_1B_cipher.bin",
+      "context": "",
+      "app_id": "",
+      "pattern": ""
+    },
+    {
+      "id": "asset_1B",
+      "type": "asset_bound",
+      "size": 1,
+      "label": "1B",
+      "sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "plain_file": "tests\\fixtures\\cross_lang\\asset_1B_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\asset_1B_cipher.bin",
+      "context": "AssetBinding_480_e8f368b80b5dbc85916ceb2c",
+      "app_id": "480",
+      "pattern": "MockGame.exe",
+      "game_dir": "tests\\fixtures\\cross_lang\\mock_game"
+    },
+    {
+      "id": "empty_1KB",
+      "type": "empty",
+      "size": 1024,
+      "label": "1KB",
+      "sha256": "5d6501b987f973310818a16b8c89b3202b61e75f70c99b84c586c79bb9d5c705",
+      "plain_file": "tests\\fixtures\\cross_lang\\empty_1KB_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\empty_1KB_cipher.bin",
+      "context": "",
+      "app_id": "",
+      "pattern": ""
+    },
+    {
+      "id": "asset_1KB",
+      "type": "asset_bound",
+      "size": 1024,
+      "label": "1KB",
+      "sha256": "5d6501b987f973310818a16b8c89b3202b61e75f70c99b84c586c79bb9d5c705",
+      "plain_file": "tests\\fixtures\\cross_lang\\asset_1KB_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\asset_1KB_cipher.bin",
+      "context": "AssetBinding_480_e8f368b80b5dbc85916ceb2c",
+      "app_id": "480",
+      "pattern": "MockGame.exe",
+      "game_dir": "tests\\fixtures\\cross_lang\\mock_game"
+    },
+    {
+      "id": "empty_64KB",
+      "type": "empty",
+      "size": 65536,
+      "label": "64KB",
+      "sha256": "91bb35c202903c84a0c2afdad44b4f4e2a9087c40dcd498529222e8143a9e699",
+      "plain_file": "tests\\fixtures\\cross_lang\\empty_64KB_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\empty_64KB_cipher.bin",
+      "context": "",
+      "app_id": "",
+      "pattern": ""
+    },
+    {
+      "id": "asset_64KB",
+      "type": "asset_bound",
+      "size": 65536,
+      "label": "64KB",
+      "sha256": "91bb35c202903c84a0c2afdad44b4f4e2a9087c40dcd498529222e8143a9e699",
+      "plain_file": "tests\\fixtures\\cross_lang\\asset_64KB_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\asset_64KB_cipher.bin",
+      "context": "AssetBinding_480_e8f368b80b5dbc85916ceb2c",
+      "app_id": "480",
+      "pattern": "MockGame.exe",
+      "game_dir": "tests\\fixtures\\cross_lang\\mock_game"
+    },
+    {
+      "id": "empty_1MB",
+      "type": "empty",
+      "size": 1048576,
+      "label": "1MB",
+      "sha256": "e6f3df342a916da044d659830f831f44c71636578feddeb50de402e0e4540cbd",
+      "plain_file": "tests\\fixtures\\cross_lang\\empty_1MB_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\empty_1MB_cipher.bin",
+      "context": "",
+      "app_id": "",
+      "pattern": ""
+    },
+    {
+      "id": "asset_1MB",
+      "type": "asset_bound",
+      "size": 1048576,
+      "label": "1MB",
+      "sha256": "e6f3df342a916da044d659830f831f44c71636578feddeb50de402e0e4540cbd",
+      "plain_file": "tests\\fixtures\\cross_lang\\asset_1MB_plain.bin",
+      "cipher_file": "tests\\fixtures\\cross_lang\\asset_1MB_cipher.bin",
+      "context": "AssetBinding_480_e8f368b80b5dbc85916ceb2c",
+      "app_id": "480",
+      "pattern": "MockGame.exe",
+      "game_dir": "tests\\fixtures\\cross_lang\\mock_game"
+    }
+  ]
+}

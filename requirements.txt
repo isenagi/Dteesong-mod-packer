@@ -1,0 +1,4 @@
+PyQt6>=6.6.0
+cryptography>=42.0.0
+zstandard>=0.22.0
+pyinstaller>=6.0.0
